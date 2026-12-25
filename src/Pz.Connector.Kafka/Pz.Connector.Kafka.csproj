@@ -15,6 +15,7 @@
     <PackageReference Include="Pz.Connectors.Sdk" Version="0.31.1" />
     <PackageReference Include="Pz.Connectors.Abstractions" Version="0.31.1" />
     <PackageReference Include="Confluent.Kafka" Version="2.16.0" />
+    <PackageReference Include="Apache.Avro" Version="1.12.2" />
   </ItemGroup>
 
   <ItemGroup>

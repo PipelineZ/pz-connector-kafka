@@ -12,7 +12,8 @@ namespace Pz.Connector.Kafka;
 /// engine expects. Key and value are text: UTF-8 decoded strictly (a byte sequence that is not
 /// UTF-8 is a refusal naming the record, never a replacement character -- silently altered data is
 /// worse than a stopped feed), or base64 when the dataset says so. Headers are metadata and never
-/// stop a read: a non-UTF-8 header value lands base64 with a <c>base64:</c> prefix.</summary>
+/// stop a read: a non-UTF-8 header value lands base64 with a <c>base64:</c> prefix. With a
+/// <see cref="ValueLayout"/> the value is read into its typed columns instead.</summary>
 internal sealed class EnvelopeBatchBuilder
 {
     public static readonly Schema Schema = new(
@@ -31,29 +32,90 @@ internal sealed class EnvelopeBatchBuilder
     private readonly ArrowBatchBuilder _inner;
     private readonly PayloadEncoding _encoding;
     private readonly KafkaRedactor _redactor;
-    private readonly object?[] _row = new object?[Schema.FieldsList.Count];
+    private readonly ValueLayout? _layout;
+    private readonly ValueDecoder? _values;
+    private readonly RegistryKeys? _keys;
+    private readonly object?[] _row;
 
-    public EnvelopeBatchBuilder(PayloadEncoding encoding, BatchOptions options, KafkaRedactor redactor)
+    public EnvelopeBatchBuilder(PayloadEncoding encoding, BatchOptions options, KafkaRedactor redactor, ValueLayout? layout = null)
     {
-        _inner = new ArrowBatchBuilder(Schema, options.TargetBatchBytes, maxRowsPerBatch: options.MaxRowsPerBatch);
+        var schema = layout?.Schema ?? Schema;
+        _layout = layout;
+        _values = layout?.CreateDecoder();
+        _keys = layout?.Registry is { } registry ? new RegistryKeys(registry, redactor) : null;
+        _row = new object?[schema.FieldsList.Count];
+        _inner = new ArrowBatchBuilder(schema, options.TargetBatchBytes, maxRowsPerBatch: options.MaxRowsPerBatch);
         _encoding = encoding;
         _redactor = redactor;
     }
 
     public int PendingRows => _inner.PendingRows;
 
+    /// <summary>Fetches the schemas a record names, before it is appended.</summary>
+    public async ValueTask PrepareAsync(byte[]? key, byte[]? value, CancellationToken ct)
+    {
+        if (_values is not null)
+        {
+            await _values.PrepareAsync(value, ct).ConfigureAwait(false);
+        }
+
+        if (_keys is not null)
+        {
+            await _keys.PrepareAsync(key, ct).ConfigureAwait(false);
+        }
+    }
+
     public void Append(string topic, int partition, long offset, DateTimeOffset timestamp, byte[]? key, byte[]? value,
         IReadOnlyList<KeyValuePair<string, byte[]?>> headers)
     {
-        _row[0] = topic;
-        _row[1] = partition;
-        _row[2] = offset;
-        _row[3] = timestamp.ToUniversalTime();
-        _row[4] = Decode(key, topic, partition, offset, "key");
-        _row[5] = Decode(value, topic, partition, offset, "value");
-        _row[6] = HeadersToJson(headers);
+        var c = _values is null ? 0 : AppendValue(_values, topic, partition, offset, value);
+        _row[c++] = topic;
+        _row[c++] = partition;
+        _row[c++] = offset;
+        _row[c++] = timestamp.ToUniversalTime();
+        _row[c++] = (key is null ? null : _keys?.Text(key)) ?? Decode(key, topic, partition, offset, "key");
+        if (_values is null)
+        {
+            _row[c++] = Decode(value, topic, partition, offset, "value");
+        }
+
+        _row[c] = HeadersToJson(headers);
         _inner.AppendRow(_row);
     }
+
+    /// <summary>The value's typed columns, and the count of columns filled.</summary>
+    private int AppendValue(ValueDecoder values, string topic, int partition, long offset, byte[]? value)
+    {
+        var next = values.Columns.Count;
+        string? problem = null;
+        if (value is null)
+        {
+            System.Array.Clear(_row, 0, next);
+        }
+        else
+        {
+            problem = values.Read(value, _row);
+        }
+
+        if (_layout!.KeepInvalid)
+        {
+            _row[next++] = problem is null ? null : InvalidText(value!);
+        }
+        else if (problem is not null)
+        {
+            throw KafkaErrors.Fatal(
+                $"topic '{topic}' partition {partition} offset {offset}: the record value {problem}; " +
+                "fix the dataset's `format:` or `fields:`, or set `on_invalid: keep` to land such records with their text in `_invalid`", _redactor);
+        }
+
+        _row[next++] = value is null;
+        return next;
+    }
+
+    /// <summary>Text only where it is text: a value behind a schema id starts with a zero byte, which is
+    /// valid UTF-8 but no use to anyone reading it.</summary>
+    private static string InvalidText(byte[] value) =>
+        (value.Contains((byte)0) ? null : TryUtf8(value)) ?? "base64:" + Convert.ToBase64String(value);
 
     public bool TryTakeBatch(out RecordBatch? batch) => _inner.TryTakeBatch(out batch);
 

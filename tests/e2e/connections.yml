@@ -13,3 +13,19 @@ events:
         strategy: append
         duplicates: accept
         key: id
+
+typed:
+  connector: kafka
+  bootstrap_servers: ${REGISTRY_BOOTSTRAP}
+  schema_registry:
+    url: ${REGISTRY_URL}
+  entities:
+    typed_in:
+      read:
+        topic: typed-in
+        format: avro
+    typed_out:
+      write:
+        topic: typed-out
+        strategy: append
+        duplicates: accept

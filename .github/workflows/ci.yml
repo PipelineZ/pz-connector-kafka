@@ -74,9 +74,28 @@ jobs:
           docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic e2e-probe --partitions 1
           printf '{"name":"ann"}\n{"name":"bob"}\n{"name":"cy"}\n' \
             | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic e2e-in
+      - name: Start a broker with a schema registry and write Avro to it
+        run: |
+          set -euo pipefail
+          docker run -d --name redpanda -p 19092:19092 -p 18081:8081 redpandadata/redpanda:v25.1.9 \
+            redpanda start --mode dev-container --smp 1 \
+            --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092 \
+            --advertise-kafka-addr internal://localhost:9092,external://localhost:19092
+          timeout 90 bash -c 'until curl -sf localhost:18081/subjects >/dev/null; do sleep 1; done'
+          docker exec redpanda rpk topic create typed-in typed-out
+          register() {
+            jq -n --arg s "$1" '{schema:$s}' | curl -sSf -H 'Content-Type: application/vnd.schemaregistry.v1+json' \
+              -d @- localhost:18081/subjects/typed-in-value/versions | jq .id
+          }
+          V1="$(register '{"type":"record","name":"Order","fields":[{"name":"id","type":"int"},{"name":"name","type":"string"}]}')"
+          echo '{"id":1,"name":"ann"}' | docker exec -i redpanda rpk topic produce typed-in --schema-id="${V1}"
+          V2="$(register '{"type":"record","name":"Order","fields":[{"name":"id","type":"int"},{"name":"name","type":"string"},{"name":"vip","type":"boolean","default":false}]}')"
+          echo '{"id":2,"name":"bob","vip":true}' | docker exec -i redpanda rpk topic produce typed-in --schema-id="${V2}"
       - name: Install pz, restore from the local feed, run, conformance-test
         env:
           KAFKA_BOOTSTRAP: localhost:9092
+          REGISTRY_BOOTSTRAP: localhost:19092
+          REGISTRY_URL: http://localhost:18081
         run: |
           set -euo pipefail
           dotnet tool install --global pz --version 0.31.1
@@ -85,7 +104,7 @@ jobs:
           pz restore --feeds "${GITHUB_WORKSPACE}/packages"
           PKG_DIR=".pz/packages/Pz.Connector.Kafka/${PKG_VERSION}"
           test -f "${PKG_DIR}/native/Pz.Connector.Kafka"
-          pz run
+          pz run relay
           # The host attaches the connector's own request count to every node that ran it.
           RUN_DIR="$(ls -td .pz/runs/*/ | head -n 1)"
           jq -e '[.nodes[] | select(.connector=="kafka")] | (length == 2) and (map(.remote.requests > 0) | all)' "${RUN_DIR}run_results.json"
@@ -95,7 +114,11 @@ jobs:
           test "$(wc -l < out.txt)" -eq 3
           grep -q '"name":"bob"' out.txt
           # A second run lands nothing new (the token advanced) and stays green.
-          pz run
+          pz run relay
+          # Records from before and after a schema change, read through the registry into typed columns.
+          pz run typed
+          docker exec redpanda rpk topic consume typed-out -n 2 -f '%v\n' | tee typed.txt
+          test "$(jq -sc 'map([.id, .name, .vip])' typed.txt)" = '[[1,"ann",false],[2,"bob",true]]'
           pz connector test "${PKG_DIR}" --config probe.yml | tee report.txt
           ! grep -q FAIL report.txt
           grep -q 'sync-state-roundtrip' report.txt
