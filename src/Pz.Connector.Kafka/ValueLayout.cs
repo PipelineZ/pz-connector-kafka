@@ -33,7 +33,7 @@ internal sealed class ValueLayout
         KeepInvalid = keepInvalid;
         Registry = registry;
         _decoder = decoder;
-        Schema = new Schema([.. columns, .. keepInvalid ? [new Field(InvalidColumn, StringType.Default, true)] : Array.Empty<Field>(), .. Metadata], null);
+        Schema = new Schema([.. columns, .. keepInvalid ? [new Field(InvalidColumn, StringType.Default, true)] : System.Array.Empty<Field>(), .. Metadata], null);
     }
 
     public Schema Schema { get; }
