@@ -40,11 +40,11 @@ public sealed class KafkaConnector : IConnector, ISourceConnector, ISinkConnecto
             "security": { "enum": ["plaintext", "ssl", "sasl_plaintext", "sasl_ssl"] },
             "sasl": { "type": "object", "required": ["mechanism", "username", "password"], "properties": {
                 "mechanism": { "enum": ["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"] },
-                "username": { "type": "string" }, "password": { "type": "string" } },
+                "username": { "type": "string" }, "password": { "type": "string", "writeOnly": true } },
               "additionalProperties": false },
             "ssl": { "type": "object", "properties": {
                 "ca_location": { "type": "string" }, "certificate_location": { "type": "string" },
-                "key_location": { "type": "string" }, "key_password": { "type": "string" } },
+                "key_location": { "type": "string" }, "key_password": { "type": "string", "writeOnly": true } },
               "additionalProperties": false },
             "client_id": { "type": "string" },
             "idle_timeout": { "type": "integer", "minimum": 1 },
