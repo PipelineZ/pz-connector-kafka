@@ -11,10 +11,11 @@ internal sealed record KafkaConnectionConfig(
     IReadOnlyDictionary<string, string> ClientProperties,
     int IdleTimeoutSeconds,
     string? GroupId,
-    KafkaRedactor Redactor)
+    KafkaRedactor Redactor,
+    SchemaRegistryConfig? SchemaRegistry = null)
 {
     private static readonly string[] KnownKeys =
-        ["bootstrap_servers", "security", "sasl", "ssl", "client_id", "idle_timeout", "group_id", "client", "base_dir"];
+        ["bootstrap_servers", "security", "sasl", "ssl", "client_id", "idle_timeout", "group_id", "client", "schema_registry", "base_dir"];
     private static readonly string[] Securities = ["plaintext", "ssl", "sasl_plaintext", "sasl_ssl"];
     private static readonly string[] Mechanisms = ["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"];
 
@@ -166,9 +167,49 @@ internal sealed record KafkaConnectionConfig(
             }
         }
 
+        var registry = ParseRegistry(Section(config, "schema_registry", errors), errors, secrets);
         return errors.Count == start
-            ? new KafkaConnectionConfig(props, idle, groupId, new KafkaRedactor(secrets))
+            ? new KafkaConnectionConfig(props, idle, groupId, new KafkaRedactor(secrets), registry)
             : null;
+    }
+
+    private static SchemaRegistryConfig? ParseRegistry(IReadOnlyDictionary<string, object?>? section, List<string> errors, List<string> secrets)
+    {
+        if (section is null)
+        {
+            return null;
+        }
+
+        foreach (var key in section.Keys.Where(k => k is not ("url" or "username" or "password" or "token")))
+        {
+            errors.Add($"unknown 'schema_registry.{key}'; known: url, username, password, token");
+        }
+
+        var (username, password, token) = (Str(section, "username"), Str(section, "password"), Str(section, "token"));
+        secrets.AddRange(new[] { password, token }.OfType<string>().Where(s => s.Length > 0));
+        if (string.IsNullOrEmpty(username) != string.IsNullOrEmpty(password))
+        {
+            errors.Add("'schema_registry.username' and 'schema_registry.password' go together");
+        }
+
+        if (!string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(token))
+        {
+            errors.Add("'schema_registry:' takes a username and password or a token, not both");
+        }
+
+        if (!Uri.TryCreate(Str(section, "url"), UriKind.Absolute, out var url) || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps))
+        {
+            errors.Add("'schema_registry.url' is required and must be an http or https address");
+            return null;
+        }
+
+        if (url.UserInfo.Length > 0)
+        {
+            errors.Add("'schema_registry.url' must not hold credentials; use 'username' and 'password'");
+            return null;
+        }
+
+        return new SchemaRegistryConfig(url, string.IsNullOrEmpty(username) ? null : username, password, string.IsNullOrEmpty(token) ? null : token);
     }
 
     private static IReadOnlyDictionary<string, object?>? Section(ConnectorConfig config, string key, List<string> errors)

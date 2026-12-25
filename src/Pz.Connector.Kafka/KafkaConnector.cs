@@ -50,6 +50,10 @@ public sealed class KafkaConnector : IConnector, ISourceConnector, ISinkConnecto
             "idle_timeout": { "type": "integer", "minimum": 1 },
             "group_id": { "type": "string" },
             "client": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
+            "schema_registry": { "type": "object", "required": ["url"], "properties": {
+                "url": { "type": "string" }, "username": { "type": "string" },
+                "password": { "type": "string", "writeOnly": true }, "token": { "type": "string", "writeOnly": true } },
+              "additionalProperties": false },
             "base_dir": { "type": "string" } },
           "additionalProperties": false }
         """;
@@ -58,7 +62,11 @@ public sealed class KafkaConnector : IConnector, ISourceConnector, ISinkConnecto
         { "type": "object", "properties": {
             "topic": { "type": "string" },
             "start": { "type": "string" },
-            "encoding": { "enum": ["utf8", "base64"] } },
+            "encoding": { "enum": ["utf8", "base64"] },
+            "format": { "enum": ["json", "avro", "json_schema"] },
+            "fields": { "type": "object", "additionalProperties": { "type": "string" } },
+            "subject": { "type": "string" },
+            "on_invalid": { "enum": ["fail", "keep"] } },
           "additionalProperties": false }
         """;
 

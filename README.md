@@ -40,6 +40,10 @@ events:
   group_id: pz-orders                # optional; offsets are committed here after each read, for lag dashboards only
   client:                            # optional escape hatch: raw librdkafka properties
     socket.timeout.ms: 30000
+  schema_registry:                   # optional; needed for `format: avro` and `format: json_schema`
+    url: https://registry.example.com
+    username: ${REGISTRY_KEY}        # with password, or a bearer token: instead
+    password: ${REGISTRY_SECRET}
 ```
 
 `idle_timeout` bounds silence in both directions: a read whose broker delivers no record for that
@@ -61,9 +65,13 @@ Confluent Cloud is `security: sasl_ssl` with `mechanism: PLAIN` and the API key/
         topic: orders            # optional; defaults to the entity name
         start: earliest          # earliest (default) | latest | 2026-01-01T00:00:00Z
         encoding: utf8           # utf8 (default) | base64
+        # typed columns, all optional:
+        format: avro             # json | avro | json_schema
+        subject: orders-value    # avro, json_schema: defaults to <topic>-value
+        on_invalid: fail         # fail (default) | keep
 ```
 
-Every record lands as one row:
+Every record lands as one row. Without `format:` or `fields:`:
 
 | column | type | |
 |---|---|---|
@@ -77,6 +85,44 @@ Every record lands as one row:
 
 Decode in SQL: `json_extract_string(value, '$.customer')`. With `encoding: utf8` a key or value that
 is not valid UTF-8 fails the read, naming the record; switch that dataset to `base64`.
+
+### Typed columns
+
+`format:` reads the value into columns of its own instead of one text column.
+
+| `format:` | the value is | the columns come from |
+|---|---|---|
+| `json` | plain JSON | `fields:` |
+| `avro` | written by a schema registry Avro serializer | the subject's latest schema |
+| `json_schema` | written by a schema registry JSON Schema serializer | the subject's latest schema, or `fields:` |
+
+```yaml
+        fields:                  # `fields:` alone means format: json
+          order_id: bigint
+          customer.name: varchar # a dotted name is a path into nested objects
+          total: decimal
+          tags: varchar[]
+          extra: json            # any value, as its JSON text
+```
+
+Types under `fields:` are those of a `columns:` contract (`int`, `bigint`, `double`, `decimal`, `varchar`,
+`boolean`, `date`, `timestamp`, and nested `varchar[]`, `struct(...)`, `map(...)`), or `json`.
+
+The value's columns come first. The columns above follow, except `value`, each with a leading underscore
+(`_topic`, `_partition`, `_offset`, `_timestamp`, `_key`, `_headers`) so that they cannot clash with the
+value's own names, and `_tombstone`, true for a record with a null value. A key that a registry serializer
+wrote lands as its text, or as JSON when it is a record.
+
+Avro records and arrays become structs and lists, `decimal` keeps its precision and scale, enums and
+UUIDs are text, `bytes` and `fixed` are base64. A record written with an older or newer schema than the
+subject's latest is resolved to it by Avro's own rules, so a new field needs no change here; the columns
+themselves follow the latest schema from the next run on. A union of several types, a record that contains
+itself, and a JSON Schema property without one definite type land as JSON text. Protobuf is not supported.
+
+A value that does not fit its columns fails the read naming the record and the field; nothing is rounded or
+turned into text to make it fit. One such record stops the feed at the same place every run. With
+`on_invalid: keep` it lands instead with every value column null and its content in an extra column,
+`_invalid` (null for every good record; `base64:` and the bytes when it is not text), so you can filter on it.
 
 `start:` applies only when no offsets are stored for a partition: the first run, `--full-refresh`,
 or a partition added since. A stored offset that retention has already dropped fails the run

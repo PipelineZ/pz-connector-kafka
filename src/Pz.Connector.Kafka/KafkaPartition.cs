@@ -18,7 +18,7 @@ namespace Pz.Connector.Kafka;
 /// same slice next time.</summary>
 internal sealed class KafkaPartition(
     KafkaConnectionConfig connection, IKafkaClientFactory factory, KafkaDatasetConfig dataset,
-    OffsetToken? token, ILogger logger) : IDatasetPartition, ISyncStatePartition
+    OffsetToken? token, ILogger logger, ValueLayout? layout = null) : IDatasetPartition, ISyncStatePartition
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan MetadataTimeout = TimeSpan.FromSeconds(30);
@@ -52,7 +52,7 @@ internal sealed class KafkaPartition(
         logger.LogDebug("kafka: topic {Topic}: {Partitions} partitions, {Unfinished} with records to read",
             topic, bounds.Count, bounds.Count(b => !b.Done));
 
-        var builder = new EnvelopeBatchBuilder(dataset.Encoding, options, redactor);
+        var builder = new EnvelopeBatchBuilder(dataset.Encoding, options, redactor, layout);
         // Seeded with the plan-time bounds (a Done partition keeps its own, having read nothing);
         // the EOF branch below shortens an entry to the offset the read actually stopped at.
         var effective = bounds.ToDictionary(b => b.Partition, b => b.Bound);
@@ -144,6 +144,7 @@ internal sealed class KafkaPartition(
                     }
                 }
 
+                await builder.PrepareAsync(result.Message.Key, result.Message.Value, ct).ConfigureAwait(false);
                 builder.Append(topic, p, result.Offset.Value, result.Message.Timestamp.UtcDateTime,
                     result.Message.Key, result.Message.Value, headerScratch);
                 readStats.CountMessages(1);
